@@ -111,7 +111,7 @@ app.post(
 
 app.get('/api/jobs/:id', (req, res) => {
   const job = getJob(req.params.id);
-  if (!job) return res.status(404).json({ error: 'ไม่พบงานนี้' });
+  if (!job) return res.status(404).json({ error: 'ไม่พบงานนี้ — เซิร์ฟเวอร์อาจ deploy ใหม่ ไฟล์จึงหายไป กรุณาทำใหม่' });
   res.json(job);
 });
 
