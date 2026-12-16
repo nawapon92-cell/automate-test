@@ -22,7 +22,26 @@ function run(cmd: string, args: string[], cwd?: string): Promise<string> {
   });
 }
 
-const ff = (args: string[], cwd?: string) => run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], cwd);
+/**
+ * ffmpeg (and x264 above all) starts a thread per CPU core, each with its own frame buffers.
+ * On a small server (Render Starter: 512 MB) that runs out of memory, so cap the threads
+ * used to decode, filter and encode. Raise FFMPEG_THREADS on a bigger machine for speed.
+ */
+const THREADS = String(Math.max(1, Number(process.env.FFMPEG_THREADS) || 2));
+
+function limitThreads(args: string[]) {
+  const out: string[] = ['-filter_complex_threads', '1', '-filter_threads', '1'];
+  for (const a of args) {
+    if (a === '-i') out.push('-threads', THREADS); // decoder threads for this input
+    out.push(a);
+  }
+  // Encoder threads + a short look-ahead, as output options just before the output file.
+  const file = out.pop()!;
+  return [...out, '-threads', THREADS, '-x264-params', 'rc-lookahead=10', file];
+}
+
+const ff = (args: string[], cwd?: string) =>
+  run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...limitThreads(args)], cwd);
 
 export async function probe(file: string) {
   const out = await run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', file]);
