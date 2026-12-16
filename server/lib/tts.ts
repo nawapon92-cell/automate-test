@@ -154,12 +154,19 @@ export const canSpeak = (voiceId?: string) =>
  */
 async function speakBotnoi(lines: string[], outFile: string, speaker: string, workDir: string): Promise<{ cues: Cue[]; duration: number }> {
   const GAP = 0.15;
-  const parts = await mapLimit(lines, 4, async (text, i) => {
-    const res = await fetch(`${BOTNOI}/generate_audio_v2`, {
-      method: 'POST',
-      headers: { 'botnoi-token': env.botnoiToken, 'content-type': 'application/json' },
-      body: JSON.stringify({ text, speaker, volume: 1, speed: 1, type_media: 'mp3', save_file: 'True', language: 'th' }),
-    });
+  // Botnoi allows one call at a time per key, so the lines go one after another.
+  const parts = await mapLimit(lines, 1, async (text, i) => {
+    let res: Response;
+    for (let attempt = 0; ; attempt++) {
+      res = await fetch(`${BOTNOI}/generate_audio_v2`, {
+        method: 'POST',
+        headers: { 'botnoi-token': env.botnoiToken, 'content-type': 'application/json' },
+        body: JSON.stringify({ text, speaker, volume: 1, speed: 1, type_media: 'mp3', save_file: 'True', language: 'th' }),
+      });
+      // Busy with another call on the same key (another clip being made): wait and retry.
+      if (res.status !== 429 || attempt >= 20) break;
+      await new Promise(r => setTimeout(r, 1500));
+    }
     const body = (await res.json().catch(() => ({}))) as { audio_url?: string; message?: string; detail?: unknown };
     if (!res.ok || !body.audio_url) {
       const why = body.message ?? (typeof body.detail === 'string' ? body.detail : JSON.stringify(body).slice(0, 200));
