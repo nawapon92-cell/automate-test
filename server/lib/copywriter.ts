@@ -189,8 +189,7 @@ function fromSegments(c: PostCopy & { segments?: { clip: number; lines: string[]
   });
   // Clips must play in order, so line clip numbers may never go back.
   for (let i = 1; i < lineClips.length; i++) lineClips[i] = Math.max(lineClips[i], lineClips[i - 1]);
-  const { segments: _unused, ...rest } = c;
-  return { ...rest, hook: lines[0] ?? c.hook, lines, lineClips, shots: [] };
+  return { title: c.title, caption: c.caption, hashtags: c.hashtags, hook: lines[0] ?? c.hook, lines, lineClips, shots: [] };
 }
 
 function templateCopy(req: CopyRequest): PostCopy {

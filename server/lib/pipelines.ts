@@ -111,8 +111,13 @@ export function clipOfLines(copy: PostCopy, clipSec: number[]): number[] {
     const byLen = clipSec.map((_, k) => k).sort((x, y) => clipSec[y] - clipSec[x]);
     for (let i = 0; diff !== 0 && i < 10 * n; i++) {
       const k = byLen[i % n];
-      if (diff > 0) (count[k]++, diff--);
-      else if (count[k] > 1) (count[k]--, diff++);
+      if (diff > 0) {
+        count[k]++;
+        diff--;
+      } else if (count[k] > 1) {
+        count[k]--;
+        diff++;
+      }
     }
   } else {
     for (let i = 0; i < m; i++) count[Math.floor((i * n) / m)]++;
