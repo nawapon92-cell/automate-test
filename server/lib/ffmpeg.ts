@@ -37,7 +37,9 @@ function limitThreads(args: string[]) {
   }
   // Encoder threads + a short look-ahead, as output options just before the output file.
   const file = out.pop()!;
-  return [...out, '-threads', THREADS, '-x264-params', 'rc-lookahead=10', file];
+  // x264 ignores -threads for its look-ahead threads unless told here; those buffers are big.
+  const x264 = `rc-lookahead=10:threads=${THREADS}:lookahead-threads=1:sync-lookahead=0`;
+  return [...out, '-threads', THREADS, '-x264-params', x264, file];
 }
 
 const ff = (args: string[], cwd?: string) =>
@@ -208,7 +210,7 @@ export async function finalize(o: {
     '-filter_complex', `${vf};${af}`,
     '-map', '[v]', '-map', '[a]',
     '-t', o.seconds.toFixed(2),
-    '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-b:a', '160k', '-ar', '44100',
     '-movflags', '+faststart',
     o.output,

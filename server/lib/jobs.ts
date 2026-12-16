@@ -5,6 +5,8 @@ import type { JobState } from '../../shared/presets.ts';
 import { DATA_DIR, OUTPUT_DIR } from './config.ts';
 
 const jobs = new Map<string, JobState>();
+/** Jobs waiting or running, oldest first; each starts when the one before it ends. */
+const queue: Promise<void>[] = [];
 
 // Jobs are also kept as JSON next to the clips, so a page reloaded after the server restarts
 // (a crash, or Render moving the service) can still find a finished clip. A redeploy wipes
@@ -46,8 +48,18 @@ export function startJob(kind: JobState['kind'], work: (ctx: JobCtx) => Promise<
       job.log.push(`⚠️ ${text}`);
     },
   };
-  job.status = 'running';
-  work(ctx)
+  // One clip at a time: a second ffmpeg run next to the first does not fit in 512 MB.
+  const ahead = queue.length;
+  if (ahead) job.step = `รอคิว (มีงานก่อนหน้า ${ahead} งาน)`;
+  const run = (queue.at(-1) ?? Promise.resolve()).then(() => {
+    job.status = 'running';
+    job.step = 'เริ่มทำ…';
+    void save(job);
+    return work(ctx);
+  });
+  queue.push(run.catch(() => {}));
+  void run.finally(() => queue.splice(0, 1));
+  run
     .then(() => {
       job.status = 'done';
       job.progress = 100;
