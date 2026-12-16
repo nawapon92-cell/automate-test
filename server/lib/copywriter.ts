@@ -166,7 +166,7 @@ export async function writeCopy(req: CopyRequest): Promise<{ copy: PostCopy; war
 function clipTask(clips: ClipView[], voiceover: boolean) {
   const list = clips.map((c, i) => `clip ${i + 1}: ${c.seconds.toFixed(1)} s`).join(', ');
   return [
-    `The video is the seller's own ${clips.length} clips, played in this order (${list}). A still frame of each clip is attached above.`,
+    `The video is ${clips.length} shots cut from the seller's own footage, played in this order (${list}). A still frame of each shot is attached above (labelled "Clip").`,
     'Write "segments": one entry per clip, in clip order, every clip included. Each segment says only what fits what is on screen in that clip (look at the frame: which product, which colour, what the hand is doing, where it is), so the voice never talks about something the viewer cannot see yet.',
     voiceover
       ? 'Size each segment to its clip: about 11 Thai characters of speech per second of clip. A clip is cut to its segment, so a short segment shortens the clip and a long one freezes its last frame.'

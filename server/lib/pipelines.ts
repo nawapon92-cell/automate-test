@@ -3,7 +3,8 @@ import path from 'node:path';
 import { REVIEW_STYLES, SCENE_STYLES, type PostCopy, type ProductInfo } from '../../shared/presets.ts';
 import { OUTPUT_DIR, WORK_DIR, hasFal } from './config.ts';
 import { writeCopy, type ClipView } from './copywriter.ts';
-import { concat, finalize, grabFrame, imageToMotion, normalizeClip, probe, writeAss } from './ffmpeg.ts';
+import { concat, finalize, grabFrame, imageToMotion, joinWithTransitions, normalizeClip, probe, transitionPlan, writeAss } from './ffmpeg.ts';
+import { evenMoments, lookThrough, pickMoments, type Moment } from './moments.ts';
 import type { JobCtx } from './jobs.ts';
 import { downloadTo } from './scrape.ts';
 import { canSpeak, estimateCues, providerOf, speak, type Cue } from './tts.ts';
@@ -172,55 +173,90 @@ export async function runEdit(ctx: JobCtx, input: EditInput) {
   const dir = path.join(WORK_DIR, ctx.job.id);
   await mkdir(dir, { recursive: true });
 
-  // Look at each clip first, so the script can talk about what is on screen in it.
-  ctx.step('ดูเนื้อหาในแต่ละคลิป…', 3);
-  const clipSec: number[] = [];
-  const clips: ClipView[] = [];
+  // Watch the footage: frames through every video, so the edit keeps only the good parts.
+  ctx.step('ดูวิดีโอทั้งหมด หาช่วงที่น่าใช้…', 3);
+  const files: { path: string; seconds: number; rotate: number | undefined }[] = [];
   for (const [i, f] of input.files.entries()) {
     const { duration } = await probe(f);
-    clipSec.push(duration || 1);
-    const jpg = await grabFrame(f, path.join(dir, `frame${i}.jpg`), (duration || 1) * 0.4, input.rotations?.[i]);
-    clips.push({ seconds: duration || 1, frameJpeg: (await readFile(jpg)).toString('base64') });
+    files.push({ path: f, seconds: duration || 1, rotate: input.rotations?.[i] });
+  }
+  const { footage, step } = await lookThrough(files, dir);
+  ctx.step('AI กำลังเลือกช่วงเด่น ตัดส่วนที่ไม่สำคัญทิ้ง…', 8);
+  const picked: { moments: Moment[]; warning?: string } = await pickMoments({
+    footage,
+    step,
+    product: input.product,
+    styleBrief: style.brief,
+    durationSec: input.durationSec,
+    notes: input.notes,
+  }).catch((err: Error) => {
+    ctx.warn(`เลือกช่วงอัตโนมัติไม่สำเร็จ ใช้การตัดเป็นช่วงเท่าๆ กันแทน: ${err.message}`);
+    return { moments: evenMoments(files.map(f => f.seconds), input.durationSec) };
+  });
+  if (picked.warning) ctx.warn(picked.warning);
+  const moments = picked.moments;
+  const used = moments.reduce((a, m) => a + (m.end - m.start), 0);
+  const total = files.reduce((a, f) => a + f.seconds, 0);
+  ctx.step(`เลือกได้ ${moments.length} ช่วง (${used.toFixed(0)} จาก ${total.toFixed(0)} วินาที)`, 14);
+
+  // A still from the middle of each moment, so the script talks about what is on screen.
+  const momentSec = moments.map(m => m.end - m.start);
+  const views: ClipView[] = [];
+  for (const [k, m] of moments.entries()) {
+    const jpg = await grabFrame(files[m.file].path, path.join(dir, `moment${k}.jpg`), (m.start + m.end) / 2, files[m.file].rotate);
+    views.push({ seconds: m.end - m.start, frameJpeg: (await readFile(jpg)).toString('base64') });
   }
 
   let copy = input.copy;
   if (!copy?.lines?.length) {
-    ctx.step('AI กำลังดูคลิปและเขียนสคริปต์ทีละคลิป…', 8);
+    ctx.step('AI กำลังเขียนสคริปต์ให้ตรงกับแต่ละช่วง…', 18);
     const r = await writeCopy({
       product: input.product,
       styleBrief: style.brief,
       voiceover: style.voiceover,
       durationSec: input.durationSec,
       extraNotes: input.notes,
-      clips,
+      clips: views,
     });
     copy = r.copy;
     if (r.warning) ctx.warn(r.warning);
   }
-  const lineClip = clipOfLines(copy, clipSec);
+  const lineClip = clipOfLines(copy, momentSec);
   copy = { ...copy, lineClips: lineClip };
   ctx.job.copy = copy;
 
   const v = await makeVoice(ctx, dir, copy, { voiceover: style.voiceover, voiceId: input.voiceId });
-  const plan = clipWindows(lineClip, clipSec, copy.lines, v, input.durationSec);
-  const skipped = plan.windows.flatMap((w, k) => (w ? [] : [k + 1]));
-  if (skipped.length) ctx.warn(`ไม่ได้ใช้คลิปที่ ${skipped.join(', ')} เพราะสคริปต์ไม่ได้พูดถึง`);
+  const plan = clipWindows(lineClip, momentSec, copy.lines, v, input.durationSec);
+  const order = plan.windows.flatMap((w, k) => (w ? [k] : []));
+  const owns = order.map(k => plan.windows[k]);
+  const fade = transitionPlan(owns, OVERLAP);
 
   const parts: string[] = [];
-  const used = plan.windows.flatMap((w, k) => (w ? [k] : []));
-  for (const [n, k] of used.entries()) {
-    ctx.step(`ปรับคลิป ${n + 1}/${used.length} เป็นแนวตั้ง 9:16 ให้ยาวพอดีกับบท…`, 55 + (18 * n) / used.length);
-    parts.push(await normalizeClip(input.files[k], path.join(dir, `clip${k}.mp4`), {
+  for (const [n, k] of order.entries()) {
+    ctx.step(`ตัดช่วงที่ ${n + 1}/${order.length} เป็นแนวตั้ง 9:16…`, 55 + (15 * n) / order.length);
+    const m = moments[k];
+    const src = files[m.file];
+    // A voice that runs longer than the moment carries on into the footage after it (or
+    // before it, at the end of a video) rather than freezing the picture.
+    const need = owns[n] + (fade[n] ? OVERLAP : 0);
+    const start = Math.max(0, Math.min(m.start, src.seconds - need));
+    parts.push(
+      await normalizeClip(src.path, path.join(dir, `clip${n}.mp4`), {
         crop: input.crop,
-        fitSec: plan.windows[k],
-        rotate: input.rotations?.[k],
-      }));
+        startSec: start,
+        fitSec: need,
+        rotate: src.rotate,
+      }),
+    );
   }
-  ctx.step('ต่อคลิปเข้าด้วยกัน…', 74);
-  const footage = await concat(parts, path.join(dir, 'footage.mp4'), dir);
+  ctx.step('ต่อช่วงเข้าด้วยกัน ใส่ทรานซิชัน…', 72);
+  const footageFile = await joinWithTransitions(parts, owns, path.join(dir, 'footage.mp4'), dir, OVERLAP);
 
-  await render(ctx, dir, footage, copy, { ...v, cues: plan.cues }, { seconds: plan.seconds, keepClipAudio: true });
+  await render(ctx, dir, footageFile, copy, { ...v, cues: plan.cues }, { seconds: plan.seconds, keepClipAudio: true });
 }
+
+/** Length of each transition between moments, in seconds. */
+const OVERLAP = 0.3;
 
 export async function runGenerate(ctx: JobCtx, input: GenerateInput) {
   const scene = SCENE_STYLES.find(s => s.id === input.sceneId) ?? SCENE_STYLES[0];

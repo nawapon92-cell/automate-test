@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { FONT_DIR, FONT_NAME } from './config.ts';
 import type { Cue } from './tts.ts';
@@ -78,7 +78,7 @@ const FILL_916 =
 export async function normalizeClip(
   input: string,
   output: string,
-  opts: { crop: boolean; maxSec?: number; fitSec?: number; rotate?: number },
+  opts: { crop: boolean; maxSec?: number; fitSec?: number; rotate?: number; startSec?: number },
 ) {
   const info = await probe(input);
   const frame = opts.crop
@@ -89,7 +89,8 @@ export async function normalizeClip(
   const vf = fit ? `[0:v]${turn}${frame},tpad=stop_mode=clone:stop_duration=${fit}[v]` : `[0:v]${turn}${frame}[v]`;
   const audioIn = info.hasAudio ? '[0:a:0]' : '[1:a:0]';
   const af = fit ? `;${audioIn}apad[a]` : '';
-  const args = ['-i', input];
+  // Seeking before -i jumps straight to the cut without decoding what comes before it.
+  const args = [...(opts.startSec ? ['-ss', opts.startSec.toFixed(3)] : []), '-i', input];
   if (!info.hasAudio) args.push('-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo');
   args.push(
     '-filter_complex', vf + af,
@@ -133,6 +134,58 @@ export async function imageToMotion(image: string, output: string, seconds: numb
     output,
   ]);
   return output;
+}
+
+/** One small JPEG every `step` seconds, into `outDir` (for the AI to see what happens when). */
+export async function sampleFrames(input: string, outDir: string, step: number, rotate = 0) {
+  await mkdir(outDir, { recursive: true });
+  const vf = `fps=1/${step}:round=down,${rotateFilter(rotate)}scale=320:320:force_original_aspect_ratio=decrease`;
+  await ff(['-i', input, '-an', '-vf', vf, '-q:v', '6', path.join(outDir, 'f%04d.jpg')]);
+}
+
+const TRANSITIONS = ['fade', 'smoothleft', 'slideup', 'circleopen', 'smoothright', 'fadeblack', 'smoothup', 'dissolve'];
+
+const ENCODE = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', String(FPS),
+  '-c:a', 'aac', '-ar', '44100', '-ac', '2', '-b:a', '128k'];
+
+/**
+ * Joins clips with a short transition at each cut. `owns[i]` is how long clip i should be on
+ * screen; a clip followed by a transition must be `overlap` seconds longer than that (see
+ * `transitionPlan`), because its tail is blended into the start of the next clip. The result
+ * lasts exactly the sum of `owns`.
+ *
+ * Each cut is rendered on its own from two short pieces and the pieces are then joined
+ * without re-encoding: blending all clips in one ffmpeg graph buffers every clip and does
+ * not fit in a small server's memory.
+ */
+export async function joinWithTransitions(clips: string[], owns: number[], output: string, workDir: string, overlap = 0.3) {
+  const fade = transitionPlan(owns, overlap);
+  const pieces: string[] = [];
+  for (let i = 0; i < clips.length; i++) {
+    const from = i > 0 && fade[i - 1] ? overlap : 0;
+    const body = path.join(workDir, `body${i}.mp4`);
+    await ff(['-ss', from.toFixed(3), '-i', clips[i], '-t', (owns[i] - from).toFixed(3), ...ENCODE, body]);
+    pieces.push(body);
+    if (fade[i]) {
+      const kind = TRANSITIONS[i % TRANSITIONS.length];
+      const cut = path.join(workDir, `cut${i}.mp4`);
+      await ff([
+        '-ss', owns[i].toFixed(3), '-t', overlap.toFixed(3), '-i', clips[i],
+        '-t', overlap.toFixed(3), '-i', clips[i + 1],
+        '-filter_complex',
+        `[0:v]settb=AVTB,fps=${FPS}[x];[1:v]settb=AVTB,fps=${FPS}[y];[x][y]xfade=transition=${kind}:duration=${overlap}:offset=0[v];` +
+          `[0:a][1:a]acrossfade=d=${overlap}[a]`,
+        '-map', '[v]', '-map', '[a]', '-t', overlap.toFixed(3), ...ENCODE, cut,
+      ]);
+      pieces.push(cut);
+    }
+  }
+  return concat(pieces, output, workDir);
+}
+
+/** Which cuts get a transition: only where both clips are long enough to give up the overlap. */
+export function transitionPlan(owns: number[], overlap = 0.3) {
+  return owns.map((w, i) => i < owns.length - 1 && w > overlap + 0.5 && (owns[i + 1] ?? 0) > overlap + 0.5);
 }
 
 export async function concat(clips: string[], output: string, workDir: string) {
