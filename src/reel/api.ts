@@ -1,10 +1,15 @@
 import type { JobState, PostCopy, ProductInfo } from '../../shared/presets';
 
+/** The deployed Reel Studio server on Render. */
+const DEPLOYED_API = 'https://reel-studio-api.onrender.com';
+
 /**
- * Where the Reel Studio server runs. Empty = same origin (local dev uses the Vite proxy).
- * On Lovable or any static host, set VITE_API_URL to the deployed server, e.g. https://reel-api.onrender.com
+ * Where the Reel Studio server runs. VITE_API_URL wins when set.
+ * Otherwise: on localhost use the same origin (the Vite proxy to `npm run server`),
+ * anywhere else (Lovable preview or published site) use the Render server.
  */
-export const API_BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '');
+const isLocal = typeof location !== 'undefined' && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+export const API_BASE = (import.meta.env.VITE_API_URL ?? (isLocal ? '' : DEPLOYED_API)).replace(/\/$/, '');
 export const apiUrl = (path: string) => `${API_BASE}${path}`;
 
 async function json<T>(res: Response): Promise<T> {
