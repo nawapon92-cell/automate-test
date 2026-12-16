@@ -147,6 +147,11 @@ export interface PostCopy {
   lines: string[];
   /** Mode 2 only: English prompts for each generated shot. */
   shots?: string[];
+  /**
+   * Mode 1 only: for each entry of `lines`, the index of the uploaded clip shown while it is
+   * spoken, so the voice talks about what is on screen. Ignored when it no longer matches `lines`.
+   */
+  lineClips?: number[];
 }
 
 export type JobStatus = 'queued' | 'running' | 'done' | 'error';

@@ -64,24 +64,39 @@ const FILL_916 =
  * Re-encodes one uploaded clip to 1080x1920@30 with a stereo AAC track (silent if the
  * clip had none), so clips from different phones can be joined without trouble.
  * crop=true fills the frame (cuts edges); false keeps the whole picture over a blur.
+ * fitSec makes the clip exactly that long: longer clips are cut, shorter ones hold their
+ * last frame, so each clip lasts as long as the voice talks about it.
  */
-export async function normalizeClip(input: string, output: string, opts: { crop: boolean; maxSec?: number }) {
+export async function normalizeClip(
+  input: string,
+  output: string,
+  opts: { crop: boolean; maxSec?: number; fitSec?: number },
+) {
   const info = await probe(input);
-  const vf = opts.crop
-    ? `[0:v]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1,fps=${FPS},format=yuv420p[v]`
-    : `[0:v]${FILL_916}[v]`;
+  const frame = opts.crop
+    ? `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1,fps=${FPS},format=yuv420p`
+    : FILL_916;
+  const fit = opts.fitSec ? opts.fitSec.toFixed(3) : '';
+  const vf = fit ? `[0:v]${frame},tpad=stop_mode=clone:stop_duration=${fit}[v]` : `[0:v]${frame}[v]`;
+  const audioIn = info.hasAudio ? '[0:a:0]' : '[1:a:0]';
+  const af = fit ? `;${audioIn}apad[a]` : '';
   const args = ['-i', input];
   if (!info.hasAudio) args.push('-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo');
   args.push(
-    '-filter_complex', vf,
-    '-map', '[v]', '-map', info.hasAudio ? '0:a:0' : '1:a:0',
-    ...(opts.maxSec ? ['-t', String(opts.maxSec)] : []),
-    '-shortest',
+    '-filter_complex', vf + af,
+    '-map', '[v]', '-map', fit ? '[a]' : info.hasAudio ? '0:a:0' : '1:a:0',
+    ...(fit ? ['-t', fit] : [...(opts.maxSec ? ['-t', String(opts.maxSec)] : []), '-shortest']),
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20',
     '-c:a', 'aac', '-ar', '44100', '-ac', '2', '-b:a', '128k',
     output,
   );
   await ff(args);
+  return output;
+}
+
+/** One still frame from the middle of a clip, as a small JPEG (for the AI to look at). */
+export async function grabFrame(input: string, output: string, atSec: number) {
+  await ff(['-ss', atSec.toFixed(2), '-i', input, '-frames:v', '1', '-vf', 'scale=512:512:force_original_aspect_ratio=decrease', '-q:v', '4', output]);
   return output;
 }
 

@@ -24,6 +24,43 @@ const SCHEMA = {
   },
 } as const;
 
+/** Mode 1 with known clips: the script comes as one segment per clip, in clip order. */
+const SEGMENTS_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['title', 'caption', 'hashtags', 'hook', 'segments'],
+  properties: {
+    title: SCHEMA.properties.title,
+    caption: SCHEMA.properties.caption,
+    hashtags: SCHEMA.properties.hashtags,
+    hook: SCHEMA.properties.hook,
+    segments: {
+      type: 'array',
+      description: 'One entry per clip, in clip order: what is said while that clip is on screen',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['clip', 'lines'],
+        properties: {
+          clip: { type: 'integer', description: 'Clip number, starting at 1' },
+          lines: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Short subtitle lines spoken over this clip, in order (the hook is the first line of clip 1)',
+          },
+        },
+      },
+    },
+  },
+} as const;
+
+/** One uploaded clip as the AI sees it: its length and a still frame from it. */
+export interface ClipView {
+  seconds: number;
+  /** JPEG frame, base64 (no data: prefix). */
+  frameJpeg: string;
+}
+
 export interface CopyRequest {
   product: ProductInfo;
   styleBrief: string;
@@ -32,6 +69,8 @@ export interface CopyRequest {
   /** Mode 2: number of AI shots to describe, plus scene direction. */
   shots?: { count: number; scene: string; motion: string };
   extraNotes?: string;
+  /** Mode 1: the uploaded clips, in order. The script is then written clip by clip. */
+  clips?: ClipView[];
 }
 
 const SYSTEM = `You write short vertical review videos (TikTok, Reels, Shorts, Facebook Reels) for Thai online sellers.
@@ -70,8 +109,10 @@ export async function writeCopy(req: CopyRequest): Promise<{ copy: PostCopy; war
     req.shots
       ? `Also write exactly ${req.shots.count} English video-generation prompts in "shots", one per 5-second shot, in story order. Base scene: ${req.shots.scene}. Camera/motion: ${req.shots.motion}. Each prompt describes the product as "the product" (it is supplied as a reference image), vertical 9:16, photorealistic, no text or logos added.`
       : 'Return "shots" as an empty array.',
+    req.clips?.length ? clipTask(req.clips, req.voiceover) : '',
     req.extraNotes ? `Seller notes: ${req.extraNotes}` : '',
     'Last line should be a call to action (e.g. กดตะกร้า / กดลิงก์).',
+    'Finish every sentence: never end a line, a clip or the script in the middle of a thought.',
     `\nProduct facts:\n${factsText(req.product)}`,
   ]
     .filter(Boolean)
@@ -82,6 +123,13 @@ export async function writeCopy(req: CopyRequest): Promise<{ copy: PostCopy; war
     source: { type: 'url' as const, url },
   }));
 
+  // Clip frames are inline, so they never fail to download like shop images can.
+  const clipContent = (req.clips ?? []).flatMap((c, i) => [
+    { type: 'text' as const, text: `Clip ${i + 1} (${c.seconds.toFixed(1)} s):` },
+    { type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/jpeg' as const, data: c.frameJpeg } },
+  ]);
+  const schema = req.clips?.length ? SEGMENTS_SCHEMA : SCHEMA;
+
   const call = (withImages: boolean) =>
     client.beta.messages.create({
       model: env.anthropicModel,
@@ -89,9 +137,12 @@ export async function writeCopy(req: CopyRequest): Promise<{ copy: PostCopy; war
       betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default',
       system: SYSTEM,
-      output_config: { effort: 'medium', format: { type: 'json_schema', schema: SCHEMA } },
+      output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
       messages: [
-        { role: 'user', content: [...(withImages ? images : []), { type: 'text', text: task }] },
+        {
+          role: 'user',
+          content: [...(withImages ? images : []), ...clipContent, { type: 'text', text: task }],
+        },
       ],
     });
 
@@ -105,10 +156,41 @@ export async function writeCopy(req: CopyRequest): Promise<{ copy: PostCopy; war
   }
   if (res.stop_reason === 'refusal') throw new Error('AI ปฏิเสธคำขอนี้ — ลองแก้ข้อมูลสินค้า');
   const text = res.content.flatMap(b => (b.type === 'text' ? [b.text] : [])).join('');
-  const copy = JSON.parse(text) as PostCopy;
+  const parsed = JSON.parse(text) as PostCopy & { segments?: { clip: number; lines: string[] }[] };
+  const copy: PostCopy = req.clips?.length ? fromSegments(parsed, req.clips.length) : parsed;
   copy.hashtags = copy.hashtags.map(h => h.replace(/^#/, '').replace(/\s+/g, ''));
-  copy.lines = copy.lines.map(l => l.trim()).filter(Boolean);
+  if (!copy.lineClips) copy.lines = copy.lines.map(l => l.trim()).filter(Boolean);
   return { copy };
+}
+
+function clipTask(clips: ClipView[], voiceover: boolean) {
+  const list = clips.map((c, i) => `clip ${i + 1}: ${c.seconds.toFixed(1)} s`).join(', ');
+  return [
+    `The video is the seller's own ${clips.length} clips, played in this order (${list}). A still frame of each clip is attached above.`,
+    'Write "segments": one entry per clip, in clip order, every clip included. Each segment says only what fits what is on screen in that clip (look at the frame: which product, which colour, what the hand is doing, where it is), so the voice never talks about something the viewer cannot see yet.',
+    voiceover
+      ? 'Size each segment to its clip: about 11 Thai characters of speech per second of clip. A clip is cut to its segment, so a short segment shortens the clip and a long one freezes its last frame.'
+      : 'Give each clip 1-3 caption lines.',
+    'Each segment is made of whole sentences. The hook is the first line of clip 1.',
+  ].join('\n');
+}
+
+/** Flattens per-clip segments into `lines`, remembering which clip each line belongs to. */
+function fromSegments(c: PostCopy & { segments?: { clip: number; lines: string[] }[] }, clipCount: number): PostCopy {
+  const lines: string[] = [];
+  const lineClips: number[] = [];
+  (c.segments ?? []).forEach((seg, i) => {
+    // Trust the order over the number Claude wrote, but keep it in range.
+    const clip = Math.min(clipCount - 1, Math.max(0, Number.isInteger(seg.clip) ? seg.clip - 1 : i));
+    for (const l of seg.lines.map(x => x.trim()).filter(Boolean)) {
+      lines.push(l);
+      lineClips.push(clip);
+    }
+  });
+  // Clips must play in order, so line clip numbers may never go back.
+  for (let i = 1; i < lineClips.length; i++) lineClips[i] = Math.max(lineClips[i], lineClips[i - 1]);
+  const { segments: _unused, ...rest } = c;
+  return { ...rest, hook: lines[0] ?? c.hook, lines, lineClips, shots: [] };
 }
 
 function templateCopy(req: CopyRequest): PostCopy {
