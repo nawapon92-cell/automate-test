@@ -78,12 +78,15 @@ async function render(
   const cues = v.cues.length ? v.cues : estimateCues(copy.lines, opts.seconds);
 
   ctx.step('ใส่ซับไตเติล + ฮุคหัวคลิป…', 75);
-  // The hook (first line) shows big at the top while it is spoken; subtitles take over after it.
+  // With a cover title, it stays at the top for the whole clip and every spoken line is a
+  // subtitle. Older scripts without one: the first line shows big at the top while spoken.
   const hookCue = cues[0];
-  const ass = await writeAss(path.join(dir, 'subs.ass'), cues.slice(1), {
-    hook: hookCue?.text,
-    hookSec: hookCue ? Math.max(1.8, hookCue.end) : 2.5,
-  });
+  const ass = copy.cover
+    ? await writeAss(path.join(dir, 'subs.ass'), cues, { cover: copy.cover, coverSec: opts.seconds })
+    : await writeAss(path.join(dir, 'subs.ass'), cues.slice(1), {
+        hook: hookCue?.text,
+        hookSec: hookCue ? Math.max(1.8, hookCue.end) : 2.5,
+      });
 
   ctx.step('เรนเดอร์คลิปสุดท้าย 1080×1920…', 82);
   const out = path.join(OUTPUT_DIR, `${ctx.job.id}.mp4`);

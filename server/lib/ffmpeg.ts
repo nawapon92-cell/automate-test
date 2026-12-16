@@ -219,7 +219,11 @@ function assTime(t: number) {
 
 const assText = (s: string) => s.replace(/\\/g, '＼').replace(/[{}]/g, '').replace(/\n/g, '\\N');
 
-export async function writeAss(file: string, cues: Cue[], opts: { hook?: string; hookSec?: number }) {
+export async function writeAss(
+  file: string,
+  cues: Cue[],
+  opts: { hook?: string; hookSec?: number; cover?: { top: string; main: string }; coverSec?: number },
+) {
   // Colours are &HAABBGGRR. Subtitles sit above the lower UI area of TikTok/Reels.
   const header = `[Script Info]
 ScriptType: v4.00+
@@ -232,6 +236,7 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Sub,${FONT_NAME},78,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,2,70,70,520,1
 Style: Hook,${FONT_NAME},92,&H0000E5FF,&H0000E5FF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,7,3,8,60,60,260,1
+Style: Cover,${FONT_NAME},92,&H00FFFFFF,&H00FFFFFF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,7,3,8,50,50,360,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -239,7 +244,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
   const events = cues.map(
     c => `Dialogue: 0,${assTime(c.start)},${assTime(c.end)},Sub,,0,0,0,,{\\fad(80,60)}${assText(c.text)}`,
   );
-  if (opts.hook) {
+  if (opts.cover && (opts.cover.top || opts.cover.main)) {
+    // TikTok-style title for the whole clip: white setup line over a big yellow punch line,
+    // in the upper part of the frame (below the app's top bar, above the product).
+    const top = opts.cover.top ? `${assText(opts.cover.top)}\\N` : '';
+    const main = `{\\fs150\\c&H0000E5FF&\\bord10}${assText(opts.cover.main)}`;
+    events.unshift(
+      `Dialogue: 1,${assTime(0)},${assTime(opts.coverSec ?? 3)},Cover,,0,0,0,,{\\fad(120,0)\\t(0,180,\\fscx110\\fscy110)\\t(180,340,\\fscx100\\fscy100)}${top}${main}`,
+    );
+  } else if (opts.hook) {
     events.unshift(
       `Dialogue: 1,${assTime(0)},${assTime(opts.hookSec ?? 2.5)},Hook,,0,0,0,,{\\fad(0,200)\\t(0,180,\\fscx112\\fscy112)\\t(180,320,\\fscx100\\fscy100)}${assText(opts.hook)}`,
     );

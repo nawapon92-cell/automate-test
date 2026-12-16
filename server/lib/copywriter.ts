@@ -2,15 +2,28 @@ import Anthropic from '@anthropic-ai/sdk';
 import type { PostCopy, ProductInfo } from '../../shared/presets.ts';
 import { env, hasClaude } from './config.ts';
 
+const COVER = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['top', 'main'],
+  description:
+    'Title text burned at the top of the clip for the whole clip, TikTok style. Not spoken. Two parts that read as one sentence: a white setup line, then a big yellow punch line that makes people stop scrolling (a number, a price, a result, a surprise). Example: top "ความรู้สึกเมื่อได้นั่งรถไฟฟ้า", main "ราคาเกือบ 5 แสน!!". Only use facts given.',
+  properties: {
+    top: { type: 'string', description: 'Setup line, Thai, 10-26 characters' },
+    main: { type: 'string', description: 'Punch line, Thai, 4-16 characters, may end with !! or ?' },
+  },
+} as const;
+
 const SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['title', 'caption', 'hashtags', 'hook', 'lines', 'shots'],
+  required: ['title', 'caption', 'hashtags', 'hook', 'cover', 'lines', 'shots'],
   properties: {
     title: { type: 'string', description: 'Clip title, Thai, max 60 characters, catchy' },
     caption: { type: 'string', description: 'Post description in Thai, 2-5 short lines with emoji and a call to action' },
     hashtags: { type: 'array', items: { type: 'string' }, description: '5-10 hashtags without the # sign' },
     hook: { type: 'string', description: 'The first spoken line, a scroll-stopping hook' },
+    cover: COVER,
     lines: {
       type: 'array',
       items: { type: 'string' },
@@ -28,12 +41,13 @@ const SCHEMA = {
 const SEGMENTS_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['title', 'caption', 'hashtags', 'hook', 'segments'],
+  required: ['title', 'caption', 'hashtags', 'hook', 'cover', 'segments'],
   properties: {
     title: SCHEMA.properties.title,
     caption: SCHEMA.properties.caption,
     hashtags: SCHEMA.properties.hashtags,
     hook: SCHEMA.properties.hook,
+    cover: COVER,
     segments: {
       type: 'array',
       description: 'One entry per clip, in clip order: what is said while that clip is on screen',
@@ -189,7 +203,16 @@ function fromSegments(c: PostCopy & { segments?: { clip: number; lines: string[]
   });
   // Clips must play in order, so line clip numbers may never go back.
   for (let i = 1; i < lineClips.length; i++) lineClips[i] = Math.max(lineClips[i], lineClips[i - 1]);
-  return { title: c.title, caption: c.caption, hashtags: c.hashtags, hook: lines[0] ?? c.hook, lines, lineClips, shots: [] };
+  return {
+    title: c.title,
+    caption: c.caption,
+    hashtags: c.hashtags,
+    hook: lines[0] ?? c.hook,
+    ...(c.cover ? { cover: c.cover } : {}),
+    lines,
+    lineClips,
+    shots: [],
+  };
 }
 
 function templateCopy(req: CopyRequest): PostCopy {
@@ -207,6 +230,7 @@ function templateCopy(req: CopyRequest): PostCopy {
     caption: `✨ ${name}\n${req.product.price ? `💸 ${req.product.price}\n` : ''}👉 กดตะกร้า / ลิงก์ในโพสต์ได้เลย`,
     hashtags: ['รีวิว', 'ของดีบอกต่อ', 'ป้ายยา', 'tiktokshop', 'reels'],
     hook: lines[0],
+    cover: { top: 'รีวิวจริง ใช้จริง', main: 'ของดีบอกต่อ!!' },
     lines,
     shots: req.shots
       ? Array.from({ length: req.shots.count }, () => `${req.shots!.scene}. ${req.shots!.motion}. Vertical 9:16, photorealistic.`)

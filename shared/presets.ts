@@ -143,6 +143,11 @@ export interface PostCopy {
   caption: string;
   hashtags: string[];
   hook: string;
+  /**
+   * Title burned at the top of the clip, TikTok style: a white setup line over a big yellow
+   * punch line (e.g. "ความรู้สึกเมื่อได้นั่งรถไฟฟ้า" / "ราคาเกือบ 5 แสน!!").
+   */
+  cover?: { top: string; main: string };
   /** Spoken / subtitle lines in order. */
   lines: string[];
   /** Mode 2 only: English prompts for each generated shot. */
