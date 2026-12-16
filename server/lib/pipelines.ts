@@ -15,6 +15,8 @@ export interface EditInput {
   durationSec: number;
   voiceId?: string;
   crop: boolean;
+  /** Clockwise turn per clip, in degrees (0, 90, 180, 270), in upload order. */
+  rotations?: number[];
   notes?: string;
   copy?: PostCopy;
   files: string[];
@@ -173,7 +175,7 @@ export async function runEdit(ctx: JobCtx, input: EditInput) {
   for (const [i, f] of input.files.entries()) {
     const { duration } = await probe(f);
     clipSec.push(duration || 1);
-    const jpg = await grabFrame(f, path.join(dir, `frame${i}.jpg`), (duration || 1) * 0.4);
+    const jpg = await grabFrame(f, path.join(dir, `frame${i}.jpg`), (duration || 1) * 0.4, input.rotations?.[i]);
     clips.push({ seconds: duration || 1, frameJpeg: (await readFile(jpg)).toString('base64') });
   }
 
@@ -204,7 +206,11 @@ export async function runEdit(ctx: JobCtx, input: EditInput) {
   const used = plan.windows.flatMap((w, k) => (w ? [k] : []));
   for (const [n, k] of used.entries()) {
     ctx.step(`ปรับคลิป ${n + 1}/${used.length} เป็นแนวตั้ง 9:16 ให้ยาวพอดีกับบท…`, 55 + (18 * n) / used.length);
-    parts.push(await normalizeClip(input.files[k], path.join(dir, `clip${k}.mp4`), { crop: input.crop, fitSec: plan.windows[k] }));
+    parts.push(await normalizeClip(input.files[k], path.join(dir, `clip${k}.mp4`), {
+        crop: input.crop,
+        fitSec: plan.windows[k],
+        rotate: input.rotations?.[k],
+      }));
   }
   ctx.step('ต่อคลิปเข้าด้วยกัน…', 74);
   const footage = await concat(parts, path.join(dir, 'footage.mp4'), dir);

@@ -53,6 +53,12 @@ export async function probe(file: string) {
   };
 }
 
+/** Turns the picture clockwise by 90, 180 or 270 degrees (for phone clips that lost their rotation tag). */
+export function rotateFilter(deg = 0) {
+  const d = ((Math.round(deg / 90) * 90) % 360 + 360) % 360;
+  return d === 90 ? 'transpose=1,' : d === 180 ? 'hflip,vflip,' : d === 270 ? 'transpose=2,' : '';
+}
+
 /** Fills a 9:16 frame: the clip fitted in the middle over a blurred copy of itself. */
 const FILL_916 =
   `split=2[bg][fg];` +
@@ -70,14 +76,15 @@ const FILL_916 =
 export async function normalizeClip(
   input: string,
   output: string,
-  opts: { crop: boolean; maxSec?: number; fitSec?: number },
+  opts: { crop: boolean; maxSec?: number; fitSec?: number; rotate?: number },
 ) {
   const info = await probe(input);
   const frame = opts.crop
     ? `scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1,fps=${FPS},format=yuv420p`
     : FILL_916;
   const fit = opts.fitSec ? opts.fitSec.toFixed(3) : '';
-  const vf = fit ? `[0:v]${frame},tpad=stop_mode=clone:stop_duration=${fit}[v]` : `[0:v]${frame}[v]`;
+  const turn = rotateFilter(opts.rotate);
+  const vf = fit ? `[0:v]${turn}${frame},tpad=stop_mode=clone:stop_duration=${fit}[v]` : `[0:v]${turn}${frame}[v]`;
   const audioIn = info.hasAudio ? '[0:a:0]' : '[1:a:0]';
   const af = fit ? `;${audioIn}apad[a]` : '';
   const args = ['-i', input];
@@ -95,8 +102,9 @@ export async function normalizeClip(
 }
 
 /** One still frame from the middle of a clip, as a small JPEG (for the AI to look at). */
-export async function grabFrame(input: string, output: string, atSec: number) {
-  await ff(['-ss', atSec.toFixed(2), '-i', input, '-frames:v', '1', '-vf', 'scale=512:512:force_original_aspect_ratio=decrease', '-q:v', '4', output]);
+export async function grabFrame(input: string, output: string, atSec: number, rotate = 0) {
+  const vf = `${rotateFilter(rotate)}scale=512:512:force_original_aspect_ratio=decrease`;
+  await ff(['-ss', atSec.toFixed(2), '-i', input, '-frames:v', '1', '-vf', vf, '-q:v', '4', output]);
   return output;
 }
 
