@@ -1,0 +1,18 @@
+# One-click deploy of the API server on Render (Dashboard → New → Blueprint).
+services:
+  - type: web
+    name: reel-studio-api
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: ELEVENLABS_API_KEY
+        sync: false
+      - key: ELEVENLABS_VOICE_ID
+        sync: false
+      - key: FAL_KEY
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false

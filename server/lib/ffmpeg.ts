@@ -1,0 +1,176 @@
+import { spawn } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { FONT_DIR, FONT_NAME } from './config.ts';
+import type { Cue } from './tts.ts';
+
+export const W = 1080;
+export const H = 1920;
+const FPS = 30;
+
+function run(cmd: string, args: string[], cwd?: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd, args, { cwd });
+    let out = '';
+    let err = '';
+    p.stdout.on('data', d => (out += d));
+    p.stderr.on('data', d => (err += d));
+    p.on('error', reject);
+    p.on('close', code =>
+      code === 0 ? resolve(out) : reject(new Error(`${cmd} ล้มเหลว (${code}): ${err.split('\n').slice(-6).join('\n')}`)),
+    );
+  });
+}
+
+const ff = (args: string[], cwd?: string) => run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], cwd);
+
+export async function probe(file: string) {
+  const out = await run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', file]);
+  const j = JSON.parse(out) as { format?: { duration?: string }; streams?: { codec_type: string }[] };
+  return {
+    duration: Number(j.format?.duration ?? 0),
+    hasAudio: (j.streams ?? []).some(s => s.codec_type === 'audio'),
+    hasVideo: (j.streams ?? []).some(s => s.codec_type === 'video'),
+  };
+}
+
+/** Fills a 9:16 frame: the clip fitted in the middle over a blurred copy of itself. */
+const FILL_916 =
+  `split=2[bg][fg];` +
+  `[bg]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},boxblur=30:2,eq=brightness=-0.08[bgb];` +
+  `[fg]scale=${W}:${H}:force_original_aspect_ratio=decrease[fgs];` +
+  `[bgb][fgs]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=${FPS},format=yuv420p`;
+
+/**
+ * Re-encodes one uploaded clip to 1080x1920@30 with a stereo AAC track (silent if the
+ * clip had none), so clips from different phones can be joined without trouble.
+ * crop=true fills the frame (cuts edges); false keeps the whole picture over a blur.
+ */
+export async function normalizeClip(input: string, output: string, opts: { crop: boolean; maxSec?: number }) {
+  const info = await probe(input);
+  const vf = opts.crop
+    ? `[0:v]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1,fps=${FPS},format=yuv420p[v]`
+    : `[0:v]${FILL_916}[v]`;
+  const args = ['-i', input];
+  if (!info.hasAudio) args.push('-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo');
+  args.push(
+    '-filter_complex', vf,
+    '-map', '[v]', '-map', info.hasAudio ? '0:a:0' : '1:a:0',
+    ...(opts.maxSec ? ['-t', String(opts.maxSec)] : []),
+    '-shortest',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20',
+    '-c:a', 'aac', '-ar', '44100', '-ac', '2', '-b:a', '128k',
+    output,
+  );
+  await ff(args);
+  return output;
+}
+
+/** Slow zoom/pan over a still photo (used when no video-generation key is set). */
+export async function imageToMotion(image: string, output: string, seconds: number, variant: number) {
+  const frames = Math.round(seconds * FPS);
+  const moves = [
+    `z='min(zoom+0.0012,1.25)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'`,
+    `z='1.25-0.0012*on':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'`,
+    `z='1.15':x='(iw-iw/zoom)*on/${frames}':y='ih/2-(ih/zoom/2)'`,
+    `z='1.15':x='(iw-iw/zoom)*(1-on/${frames})':y='ih/2-(ih/zoom/2)'`,
+  ];
+  const vf =
+    `[0:v]scale=${W * 2}:${H * 2}:force_original_aspect_ratio=decrease,` +
+    `pad=${W * 2}:${H * 2}:(ow-iw)/2:(oh-ih)/2:color=white,setsar=1,` +
+    `zoompan=${moves[variant % moves.length]}:d=${frames}:s=${W}x${H}:fps=${FPS},format=yuv420p[v]`;
+  await ff([
+    '-loop', '1', '-i', image,
+    '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo',
+    '-filter_complex', vf, '-map', '[v]', '-map', '1:a',
+    '-t', String(seconds),
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20',
+    '-c:a', 'aac', '-ar', '44100', '-ac', '2',
+    output,
+  ]);
+  return output;
+}
+
+export async function concat(clips: string[], output: string, workDir: string) {
+  if (clips.length === 1) {
+    await ff(['-i', clips[0], '-c', 'copy', output]);
+    return output;
+  }
+  const list = path.join(workDir, 'concat.txt');
+  await writeFile(list, clips.map(c => `file '${c.replace(/'/g, "'\\''")}'`).join('\n'));
+  await ff(['-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', output]);
+  return output;
+}
+
+function assTime(t: number) {
+  const cs = Math.max(0, Math.round(t * 100));
+  const h = Math.floor(cs / 360000);
+  const m = Math.floor((cs % 360000) / 6000);
+  const s = Math.floor((cs % 6000) / 100);
+  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}`;
+}
+
+const assText = (s: string) => s.replace(/\\/g, '＼').replace(/[{}]/g, '').replace(/\n/g, '\\N');
+
+export async function writeAss(file: string, cues: Cue[], opts: { hook?: string; hookSec?: number }) {
+  // Colours are &HAABBGGRR. Subtitles sit above the lower UI area of TikTok/Reels.
+  const header = `[Script Info]
+ScriptType: v4.00+
+PlayResX: ${W}
+PlayResY: ${H}
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Sub,${FONT_NAME},78,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,6,2,2,70,70,520,1
+Style: Hook,${FONT_NAME},92,&H0000E5FF,&H0000E5FF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,7,3,8,60,60,260,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+`;
+  const events = cues.map(
+    c => `Dialogue: 0,${assTime(c.start)},${assTime(c.end)},Sub,,0,0,0,,{\\fad(80,60)}${assText(c.text)}`,
+  );
+  if (opts.hook) {
+    events.unshift(
+      `Dialogue: 1,${assTime(0)},${assTime(opts.hookSec ?? 2.5)},Hook,,0,0,0,,{\\fad(0,200)\\t(0,180,\\fscx112\\fscy112)\\t(180,320,\\fscx100\\fscy100)}${assText(opts.hook)}`,
+    );
+  }
+  await writeFile(file, header + events.join('\n') + '\n');
+  return file;
+}
+
+/**
+ * Final render: loops/trims the footage to the target length, burns the subtitles,
+ * and mixes the voiceover over the clip's own sound (turned down while the voice plays).
+ */
+export async function finalize(o: {
+  video: string;
+  voice?: string;
+  ass: string;
+  output: string;
+  seconds: number;
+  originalVolume: number;
+  workDir: string;
+}) {
+  const fontsDir = path.relative(o.workDir, FONT_DIR) || '.';
+  const assRel = path.relative(o.workDir, o.ass);
+  const args = ['-stream_loop', '-1', '-i', o.video];
+  if (o.voice) args.push('-i', o.voice);
+  const vf = `[0:v]subtitles=${assRel}:fontsdir=${fontsDir}[v]`;
+  const af = o.voice
+    ? `[0:a]volume=${o.originalVolume}[bed];[1:a]volume=1.6,apad[vo];[bed][vo]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[a]`
+    : `[0:a]volume=${o.originalVolume}[a]`;
+  args.push(
+    '-filter_complex', `${vf};${af}`,
+    '-map', '[v]', '-map', '[a]',
+    '-t', o.seconds.toFixed(2),
+    '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-b:a', '160k', '-ar', '44100',
+    '-movflags', '+faststart',
+    o.output,
+  );
+  await ff(args, o.workDir);
+  return o.output;
+}
