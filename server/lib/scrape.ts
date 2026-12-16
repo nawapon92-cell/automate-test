@@ -94,7 +94,7 @@ export async function scrapeProduct(url: string): Promise<ProductInfo> {
     images.add(abs(s, base));
   });
 
-  const description = String(p.description ?? meta('og:description') ?? meta('description') ?? '')
+  const description = String(p.description || meta('og:description') || meta('description') || '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 2000);
@@ -111,7 +111,8 @@ export async function scrapeProduct(url: string): Promise<ProductInfo> {
 
   return {
     url,
-    title: String(p.name ?? meta('og:title') ?? $('title').text() ?? '').trim(),
+    // meta() gives '' when a tag is missing, so fall through with ||, not ??.
+    title: String(p.name || meta('og:title') || $('title').text() || '').trim(),
     price,
     description,
     brand,
@@ -128,4 +129,35 @@ export async function downloadTo(url: string, file: string) {
   const { writeFile } = await import('node:fs/promises');
   await writeFile(file, Buffer.from(await res.arrayBuffer()));
   return file;
+}
+
+/**
+ * The product name written in a shop link, for shops that block the page itself:
+ * Shopee  https://shopee.co.th/Klinx-สเปรย์กำจัดไรฝุ่น-...-i.1718626748.53768253552
+ * Lazada  https://www.lazada.co.th/products/ชื่อสินค้า-i123456-s789.html
+ * Returns '' when the link has no name in it.
+ */
+export function titleFromUrl(url: string) {
+  let path: string;
+  try {
+    path = new URL(url).pathname;
+  } catch {
+    return '';
+  }
+  const seg = path.split('/').filter(Boolean).at(-1) ?? '';
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(seg);
+  } catch {
+    decoded = seg;
+  }
+  const name = decoded
+    .replace(/\.html?$/i, '')
+    .replace(/-i\.\d+\.\d+$/, '') // Shopee item id
+    .replace(/-i\d+(-s\d+)?$/, '') // Lazada item id
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // A bare id or a word like "product" is not a name.
+  return /\p{L}{2,}/u.test(name) && !/^(product|item|p|dp)$/i.test(name) ? name : '';
 }

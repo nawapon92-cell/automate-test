@@ -2,12 +2,12 @@ import express from 'express';
 import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs';
-import { REVIEW_STYLES, SCENE_STYLES } from '../shared/presets.ts';
+import { REVIEW_STYLES, SCENE_STYLES, type ProductInfo } from '../shared/presets.ts';
 import { env, hasClaude, hasEleven, hasFal, OUTPUT_DIR, SERVER_DIR, UPLOAD_DIR } from './lib/config.ts';
 import { writeCopy } from './lib/copywriter.ts';
 import { getJob, startJob } from './lib/jobs.ts';
 import { runEdit, runGenerate, type EditInput, type GenerateInput } from './lib/pipelines.ts';
-import { scrapeProduct } from './lib/scrape.ts';
+import { scrapeProduct, titleFromUrl } from './lib/scrape.ts';
 import { listVoices } from './lib/tts.ts';
 
 const app = express();
@@ -56,7 +56,22 @@ app.post(
   wrap(async (req, res) => {
     const url = String(req.body?.url ?? '').trim();
     if (!/^https?:\/\//i.test(url)) throw new Error('ลิงก์ไม่ถูกต้อง');
-    res.json({ product: await scrapeProduct(url) });
+    // Shops like Shopee and TikTok Shop block the page, so keep what the link itself says.
+    let product: ProductInfo;
+    let warning: string | undefined;
+    try {
+      product = await scrapeProduct(url);
+    } catch (err) {
+      product = { url, title: '', features: [], images: [], source: new URL(url).hostname };
+      warning = (err as Error).message;
+    }
+    if (!product.title) {
+      product.title = titleFromUrl(url);
+      warning ??= product.title
+        ? 'เว็บนี้ไม่ให้ดึงข้อมูล ใช้ชื่อสินค้าจากลิงก์แทน ตรวจและเติมรายละเอียดเองได้'
+        : 'เว็บนี้ไม่ให้ดึงข้อมูล กรุณากรอกชื่อสินค้าเอง';
+    }
+    res.json({ product, warning });
   }),
 );
 
