@@ -24,6 +24,8 @@ export const env = {
   /** Default voice. Overridable per job from the UI. */
   elevenVoice: process.env.ELEVENLABS_VOICE_ID ?? '',
   elevenModel: process.env.ELEVENLABS_MODEL_ID ?? 'eleven_v3',
+  /** Botnoi Voice (Thai TTS). https://voice.botnoi.ai */
+  botnoiToken: process.env.BOTNOI_TOKEN ?? '',
   falKey: process.env.FAL_KEY ?? '',
   /** Step 1 of mode 2: put the product into the scene (image edit model on fal.ai). */
   falImageModel: process.env.FAL_IMAGE_MODEL ?? 'fal-ai/nano-banana/edit',
@@ -35,4 +37,5 @@ export const env = {
 export const hasClaude = () =>
   Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_PROFILE);
 export const hasEleven = () => Boolean(env.elevenKey);
+export const hasBotnoi = () => Boolean(env.botnoiToken);
 export const hasFal = () => Boolean(env.falKey);

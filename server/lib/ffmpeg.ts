@@ -216,3 +216,19 @@ export async function finalize(o: {
   await ff(args, o.workDir);
   return o.output;
 }
+
+/** Mono 44.1 kHz WAV with the silence at both ends cut off. */
+export async function toTrimmedWav(input: string, output: string) {
+  const trim = 'silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.05';
+  await run('ffmpeg', ['-y', '-i', input, '-af', `${trim},areverse,${trim},areverse`, '-ac', '1', '-ar', '44100', output]);
+}
+
+/** Joins WAV pieces with `gap` seconds of silence between them into an MP3. */
+export async function joinWithGaps(pieces: string[], gap: number, output: string, workDir: string) {
+  const silence = path.join(workDir, 'gap.wav');
+  await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono', '-t', String(gap), silence]);
+  const list = pieces.flatMap((p, i) => (i ? [silence, p] : [p]));
+  const listFile = path.join(workDir, 'voice-list.txt');
+  await writeFile(listFile, list.map(f => `file '${f.replace(/'/g, "'\\''")}'`).join('\n'));
+  await run('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', listFile, '-c:a', 'libmp3lame', '-b:a', '160k', output]);
+}

@@ -3,7 +3,7 @@ import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs';
 import { REVIEW_STYLES, SCENE_STYLES, type ProductInfo } from '../shared/presets.ts';
-import { env, hasClaude, hasEleven, hasFal, OUTPUT_DIR, SERVER_DIR, UPLOAD_DIR } from './lib/config.ts';
+import { env, hasBotnoi, hasClaude, hasEleven, hasFal, OUTPUT_DIR, SERVER_DIR, UPLOAD_DIR } from './lib/config.ts';
 import { writeCopy } from './lib/copywriter.ts';
 import { getJob, startJob } from './lib/jobs.ts';
 import { runEdit, runGenerate, type EditInput, type GenerateInput } from './lib/pipelines.ts';
@@ -44,6 +44,7 @@ app.get('/api/health', (_req, res) => {
   res.json({
     claude: hasClaude(),
     elevenlabs: hasEleven(),
+    botnoi: hasBotnoi(),
     fal: hasFal(),
     models: { text: env.anthropicModel, image: env.falImageModel, video: env.falVideoModel, tts: env.elevenModel },
   });
@@ -139,5 +140,5 @@ if (fs.existsSync(dist)) {
 
 app.listen(env.port, () => {
   console.log(`Reel Studio API on http://localhost:${env.port}`);
-  console.log(`  Claude: ${hasClaude() ? 'on' : 'OFF'} · ElevenLabs: ${hasEleven() ? 'on' : 'OFF'} · fal.ai: ${hasFal() ? 'on' : 'OFF'}`);
+  console.log(`  Claude: ${hasClaude() ? 'on' : 'OFF'} · ElevenLabs: ${hasEleven() ? 'on' : 'OFF'} · Botnoi: ${hasBotnoi() ? 'on' : 'OFF'} · fal.ai: ${hasFal() ? 'on' : 'OFF'}`);
 });

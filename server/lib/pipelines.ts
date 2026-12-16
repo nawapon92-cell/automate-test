@@ -1,12 +1,12 @@
 import { mkdir, copyFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { REVIEW_STYLES, SCENE_STYLES, type PostCopy, type ProductInfo } from '../../shared/presets.ts';
-import { OUTPUT_DIR, WORK_DIR, hasEleven, hasFal } from './config.ts';
+import { OUTPUT_DIR, WORK_DIR, hasFal } from './config.ts';
 import { writeCopy, type ClipView } from './copywriter.ts';
 import { concat, finalize, grabFrame, imageToMotion, normalizeClip, probe, writeAss } from './ffmpeg.ts';
 import type { JobCtx } from './jobs.ts';
 import { downloadTo } from './scrape.ts';
-import { estimateCues, speak, type Cue } from './tts.ts';
+import { canSpeak, estimateCues, providerOf, speak, type Cue } from './tts.ts';
 import { animate, composeScene, toDataUri } from './videogen.ts';
 
 export interface EditInput {
@@ -43,20 +43,24 @@ interface Voice {
   seconds?: number;
 }
 
-/** Speaks the lines with ElevenLabs. Falls back to no voice (with a warning) when it cannot. */
+/** Speaks the lines (ElevenLabs or Botnoi). Falls back to no voice (with a warning) when it cannot. */
 async function makeVoice(ctx: JobCtx, dir: string, copy: PostCopy, opts: { voiceover: boolean; voiceId?: string }): Promise<Voice> {
-  if (opts.voiceover && hasEleven()) {
-    ctx.step('สร้างเสียงพากย์ (ElevenLabs)…', 50);
+  if (opts.voiceover && canSpeak(opts.voiceId)) {
+    ctx.step(`สร้างเสียงพากย์ (${providerOf(opts.voiceId)})…`, 50);
     try {
       const file = path.join(dir, 'voice.mp3');
-      const r = await speak(copy.lines, file, opts.voiceId);
+      const r = await speak(copy.lines, file, opts.voiceId, dir);
       if (r.cues.length) return { voice: file, cues: r.cues, seconds: Math.max(3, r.duration + 0.8) };
       return { voice: file, cues: [], seconds: Math.max(3, r.duration + 0.8) };
     } catch (err) {
       ctx.warn(`เสียงพากย์ไม่สำเร็จ ใช้ซับอย่างเดียวแทน: ${(err as Error).message}`);
     }
   } else if (opts.voiceover) {
-    ctx.warn('ยังไม่ได้ตั้ง ELEVENLABS_API_KEY — คลิปนี้มีซับ แต่ไม่มีเสียงพากย์');
+    ctx.warn(
+      providerOf(opts.voiceId) === 'Botnoi'
+        ? 'ยังไม่ได้ตั้ง BOTNOI_TOKEN — คลิปนี้มีซับ แต่ไม่มีเสียงพากย์'
+        : 'ยังไม่ได้ตั้ง ELEVENLABS_API_KEY — คลิปนี้มีซับ แต่ไม่มีเสียงพากย์',
+    );
   }
   return { cues: [] };
 }
