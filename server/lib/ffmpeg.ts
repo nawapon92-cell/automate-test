@@ -8,9 +8,19 @@ export const W = 1080;
 export const H = 1920;
 const FPS = 30;
 
+/** ffmpeg/ffprobe processes running now (only one job runs at a time, so all are its own). */
+const live = new Set<ReturnType<typeof spawn>>();
+
+/** Kills the running ffmpeg, so a cancelled job stops at once. */
+export function stopFfmpeg() {
+  for (const p of live) p.kill('SIGKILL');
+}
+
 function run(cmd: string, args: string[], cwd?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const p = spawn(cmd, args, { cwd });
+    live.add(p);
+    p.on('close', () => live.delete(p));
     let out = '';
     let err = '';
     p.stdout.on('data', d => (out += d));

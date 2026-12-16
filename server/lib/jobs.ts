@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { JobState } from '../../shared/presets.ts';
 import { DATA_DIR, OUTPUT_DIR } from './config.ts';
+import { stopFfmpeg } from './ffmpeg.ts';
 
 const jobs = new Map<string, JobState>();
 /** Jobs waiting or running, oldest first; each starts when the one before it ends. */
@@ -38,6 +39,7 @@ export function startJob(kind: JobState['kind'], work: (ctx: JobCtx) => Promise<
   const ctx: JobCtx = {
     job,
     step(text, progress) {
+      if (cancelled.has(job.id)) throw new Error(CANCELLED);
       job.step = text;
       if (progress != null) job.progress = Math.max(job.progress, Math.min(100, Math.round(progress)));
       job.log.push(`${new Date().toLocaleTimeString('th-TH')}  ${text}`);
@@ -52,13 +54,15 @@ export function startJob(kind: JobState['kind'], work: (ctx: JobCtx) => Promise<
   const ahead = queue.length;
   if (ahead) job.step = `รอคิว (มีงานก่อนหน้า ${ahead} งาน)`;
   const run = (queue.at(-1) ?? Promise.resolve()).then(() => {
+    if (cancelled.has(job.id)) throw new Error(CANCELLED);
     job.status = 'running';
     job.step = 'เริ่มทำ…';
     void save(job);
     return work(ctx);
   });
   queue.push(run.catch(() => {}));
-  void run.finally(() => queue.splice(0, 1));
+  // .catch: a failed job must not become an unhandled rejection (that stops the whole server).
+  run.finally(() => queue.splice(0, 1)).catch(() => {});
   run
     .then(() => {
       job.status = 'done';
@@ -68,12 +72,35 @@ export function startJob(kind: JobState['kind'], work: (ctx: JobCtx) => Promise<
     })
     .catch((err: unknown) => {
       job.status = 'error';
-      job.error = err instanceof Error ? err.message : String(err);
+      job.error = cancelled.has(job.id) ? CANCELLED : err instanceof Error ? err.message : String(err);
       job.log.push(`❌ ${job.error}`);
       console.error(`[job ${job.id}]`, err);
       void save(job);
     });
   return job;
+}
+
+const CANCELLED = 'ยกเลิกแล้ว';
+const cancelled = new Set<string>();
+
+/**
+ * Stops a job: a queued one never starts; a running one has its ffmpeg killed and stops at
+ * the next step. Returns false when there is nothing to stop.
+ */
+export function cancelJob(id: string) {
+  const job = jobs.get(id);
+  if (!job || (job.status !== 'queued' && job.status !== 'running')) return false;
+  cancelled.add(id);
+  if (job.status === 'queued') {
+    // Not started: done with it now (its place in the queue is skipped when reached).
+    job.status = 'error';
+    job.error = CANCELLED;
+    void save(job);
+  } else {
+    job.step = 'กำลังยกเลิก…';
+    stopFfmpeg();
+  }
+  return true;
 }
 
 /** A job from this run, or one saved by an earlier run of the server. */

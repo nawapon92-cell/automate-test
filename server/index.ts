@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { REVIEW_STYLES, SCENE_STYLES, type ProductInfo } from '../shared/presets.ts';
 import { env, hasBotnoi, hasClaude, hasEleven, hasFal, OUTPUT_DIR, SERVER_DIR, UPLOAD_DIR } from './lib/config.ts';
 import { writeCopy } from './lib/copywriter.ts';
-import { getJob, startJob } from './lib/jobs.ts';
+import { cancelJob, getJob, startJob } from './lib/jobs.ts';
 import { runEdit, runGenerate, type EditInput, type GenerateInput } from './lib/pipelines.ts';
 import { scrapeProduct, titleFromUrl } from './lib/scrape.ts';
 import { listVoices } from './lib/tts.ts';
@@ -114,6 +114,10 @@ app.get('/api/jobs/:id', (req, res) => {
   const job = getJob(req.params.id);
   if (!job) return res.status(404).json({ error: 'ไม่พบงานนี้ — เซิร์ฟเวอร์อาจ deploy ใหม่ ไฟล์จึงหายไป กรุณาทำใหม่' });
   res.json(job);
+});
+
+app.post('/api/jobs/:id/cancel', (req, res) => {
+  res.json({ cancelled: cancelJob(req.params.id) });
 });
 
 app.get('/api/presets', (_req, res) => res.json({ reviewStyles: REVIEW_STYLES, sceneStyles: SCENE_STYLES }));
